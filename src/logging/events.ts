@@ -37,7 +37,7 @@ export interface ChatEvent {
   chat_id: string;
   request_id: string;
   environment: string;
-  event_type: "user_message" | "assistant_message" | "error" | "integration_test" | "search_result" | "hotels_shown" | "ui_click" | "abuse_blocked" | "call_offered" | "booking_started";
+  event_type: "user_message" | "assistant_message" | "error" | "integration_test" | "search_result" | "hotels_shown" | "ui_click" | "abuse_blocked" | "call_offered" | "booking_started" | "tool_error";
   role: VisitorRole | "assistant" | null;
   message: string | null;
   chat_language: string | null;

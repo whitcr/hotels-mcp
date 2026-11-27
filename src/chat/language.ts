@@ -17,8 +17,9 @@ export function detectMessageLanguage(message: string): ChatLanguage | undefined
   if(/[іїєґ]/u.test(text) && !/[ыэёъ]/u.test(text))return "uk";
   if(/[ыэёъ]/u.test(text) && !/[іїєґ]/u.test(text))return "ru";
   const words=text.match(/\p{L}+/gu)??[];
-  const uk=new Set(["готель","готелі","так","потрібен","двох","будь","ласка","знайди","вокзалу","гостей","номер"]);
-  const ru=new Set(["отель","отели","да","нет","нужен","двоих","пожалуйста","найди","вокзала","гостей","номер"]);
+  // Words both languages use ("так", "да", "гостей", "номер") never decide the language of a short reply.
+  const uk=new Set(["готель","готелі","потрібен","двох","будь","ласка","знайди","вокзалу"]);
+  const ru=new Set(["отель","отели","нужен","двоих","пожалуйста","найди","вокзала"]);
   const ukScore=words.filter(w=>uk.has(w)).length,ruScore=words.filter(w=>ru.has(w)).length;
   if(ukScore>ruScore)return "uk";
   if(ruScore>ukScore)return "ru";
