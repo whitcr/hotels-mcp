@@ -249,6 +249,54 @@ const tools: Tool[] = [
   },
 ];
 
+/** What the server remembers about the trip, kept outside the model so it cannot forget or invent it. */
+export interface TripState { city_id?: number; city?: string; budget_min?: number; budget_max?: number; budget_type?: "total" | "per_night"; hotel_id?: number }
+
+const positive = (value: unknown): number | undefined => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+
+export function readTrip(raw: unknown): TripState {
+  if (typeof raw !== "string" || raw.length > 500) return {};
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const trip: TripState = {};
+    const cityId = positive(data.c); if (cityId && Number.isInteger(cityId)) trip.city_id = cityId;
+    if (typeof data.n === "string" && data.n.trim()) trip.city = data.n.slice(0, 60);
+    const min = positive(data.bmin); if (min) trip.budget_min = min;
+    const max = positive(data.bmax); if (max) trip.budget_max = max;
+    if (data.bt === "total" || data.bt === "per_night") trip.budget_type = data.bt;
+    const hotel = positive(data.h); if (hotel && Number.isInteger(hotel)) trip.hotel_id = hotel;
+    return trip;
+  } catch { return {}; }
+}
+
+function tripMetadata(trip: TripState): string | undefined {
+  const data = { c: trip.city_id, n: trip.city, bmin: trip.budget_min, bmax: trip.budget_max, bt: trip.budget_type, h: trip.hotel_id };
+  const json = JSON.stringify(Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)));
+  return json === "{}" || json.length > 500 ? undefined : json;
+}
+
+/** The known values are sent with every request; the customer's newest words still override them. */
+function tripNote(trip: TripState, stay: LinkStay | undefined, guests: number | undefined, hotelName: string | undefined): string {
+  const parts: string[] = [];
+  if (trip.city_id) parts.push(`city: ${trip.city ?? "as searched"} (city_id ${trip.city_id})`);
+  if (stay) parts.push(`check-in ${formatAnswerDates(stay.check_in)}, check-out ${formatAnswerDates(stay.check_out)}`);
+  if (guests) parts.push(`guests: ${guests}`);
+  if (trip.budget_max || trip.budget_min) {
+    const range = trip.budget_min && trip.budget_max ? `${trip.budget_min}-${trip.budget_max}` : `up to ${trip.budget_max ?? trip.budget_min}`;
+    parts.push(`budget: ${range} UAH${trip.budget_type ? ` ${trip.budget_type === "total" ? "for the whole stay" : "per night"}` : ""}`);
+  }
+  if (trip.hotel_id) parts.push(`hotel under discussion: ${hotelName ?? "the hotel discussed earlier"} (hotel id ${trip.hotel_id})`);
+  if (!parts.length) return "";
+  return `\n\nKNOWN TRIP DETAILS (kept by the server from this conversation): ${parts.join("; ")}. These are the last values used. The customer's newest words override any of them: when they change a value, use the new one in the next tool call. Never ask for a value listed here and never ask the customer to reconfirm it; if city, dates and guests are all listed, search or check availability at once.`;
+}
+
+/** The customer sent a short reply and the assistant answered with another confirmation question although the trip is fully known. */
+function repeatsKnownQuestion(customer: string, answer: string): boolean {
+  if (customer.trim().length > 25) return false;
+  const tail = answer.slice(-320);
+  return /\?/.test(tail) && /підтверд|подтверд|confirm|уточн/i.test(tail);
+}
+
 export const GROUP_FORM_URL = "https://hotels24.ua/uk/groups/";
 export const CALL_CENTER_PHONE = "+380 98 039 33 49";
 const GROUP_HANDOFF_GUESTS = 10;
@@ -331,6 +379,7 @@ export class HotelChat {
   private readonly languages = new Map<string, ChatLanguage>();
   private readonly stays = new Map<string, LinkStay | undefined>();
   private readonly guests = new Map<string, number | undefined>();
+  private readonly trips = new Map<string, TripState>();
   private readonly references = new Map<string, Map<number, string>>();
 
   /** Set when the model rejected the configured reasoning depth: from then on it is simply not sent. */
@@ -409,6 +458,7 @@ export class HotelChat {
     let language = detectMessageLanguage(message);
     let stay = previousResponseId ? this.stays.get(previousResponseId) : undefined;
     let knownGuests = previousResponseId ? this.guests.get(previousResponseId) : undefined;
+    let trip: TripState = { ...(previousResponseId ? this.trips.get(previousResponseId) : undefined) };
     if (previousResponseId) {
       language ??= this.languages.get(previousResponseId);
       if (!this.stays.has(previousResponseId) || !language) {
@@ -418,19 +468,24 @@ export class HotelChat {
         stay = readLinkStay(previous.metadata);
         const storedGuests = Number(previous.metadata?.guests);
         knownGuests = Number.isInteger(storedGuests) && storedGuests > 0 ? storedGuests : undefined;
+        trip = readTrip(previous.metadata?.trip);
       }
     }
     language ??= validLanguage(languageHint) ?? "uk";
-    const policy = instructions(language, cardsMode, callButton, bookingForm);
-    const metadata = (): Record<string, string> => ({ chat_language: language, ...(stay ?? {}), ...(knownGuests ? { guests: String(knownGuests) } : {}) });
+    const hotelNameOf = (id?: number) => id === undefined ? undefined : cards.get(id)?.name ?? (options.page?.hotel_id === id ? options.page.hotel_name : undefined);
+    const policy = () => instructions(language, cardsMode, callButton, bookingForm) + tripNote(trip, stay, knownGuests, hotelNameOf(trip.hotel_id));
+    const metadata = (): Record<string, string> => ({ chat_language: language, ...(stay ?? {}), ...(knownGuests ? { guests: String(knownGuests) } : {}), ...(tripMetadata(trip) ? { trip: tripMetadata(trip)! } : {}) });
     const links = new Map(previousResponseId ? this.references.get(previousResponseId) : undefined);
     const cards = new Map<number, HotelCard>();
     const analytics: ChatAnalytics[] = [];
     let largestGroup = 0;
     let searchFoundHotels = false;
+    let toolsThisTurn = false;
+    let askGuard = false;
+    let lastResolveQuery = "";
     let response = await createResponse({
       model: this.model,
-      instructions: policy,
+      instructions: policy(),
       metadata: metadata(),
       input: message + pageNote(options.page),
       previous_response_id: previousResponseId,
@@ -440,6 +495,17 @@ export class HotelChat {
 
     for (let round = 0; round < 6; round += 1) {
       const calls = response.output.filter((item): item is ResponseFunctionToolCall => item.type === "function_call");
+      if (!calls.length && !askGuard && !toolsThisTurn && stay && knownGuests && trip.city_id && repeatsKnownQuestion(message, response.output_text)) {
+        // The customer only answered briefly and everything needed is known: search instead of asking again.
+        askGuard = true;
+        response = await createResponse({
+          model: this.model, instructions: policy(), metadata: metadata(),
+          previous_response_id: response.id,
+          input: [{ role: "developer", content: "The customer's short reply answered your last question and the city, dates and guests are all known (see the known trip details). Do not ask for any confirmation: run the search or the availability check now and answer with the result, stating your assumptions in one short phrase." }],
+          tools, tool_choice: "auto",
+        });
+        continue;
+      }
       if (!calls.length) {
         let answer = splitQuickReplies(response.output_text);
         let recommended = splitRecommended(answer.text);
@@ -459,7 +525,7 @@ export class HotelChat {
         if (linked.unverified) issues.push("Remove recommendations or links whose URLs have not been verified. Use only the exact verified URLs in this list: " + JSON.stringify([...links.values()]));
         if (issues.length) {
           response = await createResponse({
-            model: this.model, instructions: policy, metadata: metadata(),
+            model: this.model, instructions: policy(), metadata: metadata(),
             previous_response_id: response.id,
             input: [{role:"developer",content:`Correct your previous answer before it is shown to the customer: ${issues.join(" ")} Preserve verified facts, guest counts, prices and URLs. Refresh quick replies to match the corrected answer. Do not run tools or add new claims.`}],
             tools: [], tool_choice: "none",
@@ -479,12 +545,14 @@ export class HotelChat {
         this.references.set(response.id, links);
         this.stays.set(response.id, stay);
         this.guests.set(response.id, knownGuests);
+        this.trips.set(response.id, trip);
         if (this.languages.size > 2000) {
           const oldest = this.languages.keys().next().value!;
           this.languages.delete(oldest);
           this.references.delete(oldest);
           this.stays.delete(oldest);
           this.guests.delete(oldest);
+          this.trips.delete(oldest);
         }
         // Instruction text or a secret in an answer never reaches the customer.
         const leaked = looksLikePromptLeak(linked.text);
@@ -517,6 +585,7 @@ export class HotelChat {
           usage: usage.snapshot(), hotel_cards: shown, handoff, analytics, timing, call_help: callHelp, booking_intent: bookingIntent, reset: leaked,
         };
       }
+      toolsThisTurn = true;
       if (hooks?.onStatus) safely(() => hooks.onStatus!(phaseFor(calls.map(call => call.name))));
       const outputs = await Promise.all(calls.map(async (call) => {
         let output: unknown;
@@ -534,6 +603,20 @@ export class HotelChat {
           // Details dates are conversation context; the read-only MCP detail tool needs only IDs/language.
           if (call.name === "get_hotel_details") { delete args.check_in; delete args.check_out; }
           if (call.name !== "check_hotel_availability") args.language = language;
+          if (call.name === "resolve_destination" && typeof args.query === "string") lastResolveQuery = args.query.trim().slice(0, 60);
+          if (call.name === "search_hotels") {
+            const cityId = positive(args.city_id);
+            if (cityId && Number.isInteger(cityId)) {
+              if (trip.city_id !== cityId) { trip.city = lastResolveQuery || undefined; delete trip.hotel_id; }
+              trip.city_id = cityId;
+            }
+            const min = positive(args.budget_min), max = positive(args.budget_max);
+            if (min) trip.budget_min = min; else delete trip.budget_min;
+            if (max) trip.budget_max = max; else delete trip.budget_max;
+            if (args.budget_type === "total" || args.budget_type === "per_night") trip.budget_type = args.budget_type; else delete trip.budget_type;
+          }
+          if (call.name === "check_hotel_availability" && Number.isInteger(args.hotel_id) && args.hotel_id > 0) trip.hotel_id = args.hotel_id;
+          if (call.name === "get_hotel_details" && Array.isArray(args.hotel_ids) && args.hotel_ids.length === 1 && Number.isInteger(args.hotel_ids[0]) && args.hotel_ids[0] > 0) trip.hotel_id = args.hotel_ids[0];
           if (typeof args.guests === "number" && Number.isFinite(args.guests)) {
             largestGroup = Math.max(largestGroup, args.guests);
             if (Number.isInteger(args.guests) && args.guests > 0 && args.guests <= 60) knownGuests = args.guests;
@@ -573,7 +656,7 @@ export class HotelChat {
       if (hooks?.onStatus) safely(() => hooks.onStatus!("writing"));
       response = await createResponse({
         model: this.model,
-        instructions: policy,
+        instructions: policy(),
         metadata: metadata(),
         previous_response_id: response.id,
         input: outputs,

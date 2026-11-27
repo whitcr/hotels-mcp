@@ -41,3 +41,51 @@ it("does not retry validation errors", async () => {
   assert.equal(calls, 1);
   assert.equal(result.analytics.some(item => item.kind === "tool_error"), false);
 });
+
+const resolveCall = call("t0", "resolve_destination", { query: "Львів", language: "uk" });
+const searchArgs = { city_id: 7, ...dates, budget_max: 2000, budget_type: "total" };
+
+function recordingChat(responses: unknown[]) {
+  const requests: any[] = [];
+  const chat = new HotelChat("k", "m", async () => searchOutput);
+  (chat as any).client = { responses: { retrieve: async () => ({ metadata: {} }), create: async (params: any) => { requests.push(params); return responses.shift(); } } };
+  return { chat, requests };
+}
+
+it("keeps the trip in the server and sends it with every request, updating it when the customer changes it", async () => {
+  const { chat, requests } = recordingChat([
+    call("t1", "resolve_destination", { query: "Львів", language: "uk" }),
+    call("t2", "search_hotels", searchArgs), { id: "r1", output: [], output_text: `Try [Hotel](${url}).` },
+    call("t3", "search_hotels", { ...searchArgs, check_in: "2026-12-20", check_out: "2026-12-22", budget_max: undefined }), { id: "r2", output: [], output_text: `Again [Hotel](${url}).` },
+  ]);
+  const first = await chat.respond("Hotels in Lviv");
+  const second = await chat.respond("Better 20-22 December", first.response_id);
+  const afterFirst = requests.find(request => request.previous_response_id === "r1");
+  assert.match(String(afterFirst.instructions), /KNOWN TRIP DETAILS[^]*Львів[^]*09\.12\.2026[^]*10\.12\.2026[^]*guests: 2[^]*2000 UAH for the whole stay/);
+  assert.match(String(requests.at(-1).instructions), /20\.12\.2026[^]*22\.12\.2026/);
+  assert.doesNotMatch(String(requests.at(-1).instructions), /budget:/);
+  assert.equal(second.language, "en");
+  assert.equal(JSON.parse(requests.at(-1).metadata.trip).c, 7);
+});
+
+it("searches instead of asking again when a short reply leaves nothing to ask", async () => {
+  const { chat, requests } = recordingChat([
+    call("t1", "search_hotels", { ...dates, city_id: 7, guests: 2 }), { id: "r1", output: [], output_text: `Try [Hotel](${url}).` },
+    { id: "q", output: [], output_text: "Підтвердіть, будь ласка, дати 09.12.2026 — 10.12.2026 і 2 гостей?" },
+    call("t2", "search_hotels", { ...dates, city_id: 7, guests: 2 }), { id: "r2", output: [], output_text: `Ось варіанти [Hotel](${url}).` },
+  ]);
+  const first = await chat.respond("Hotels in Lviv");
+  const second = await chat.respond("Так", first.response_id);
+  assert.match(second.message, /Ось варіанти/);
+  assert.equal(requests.filter(request => JSON.stringify(request.input).includes("Do not ask for any confirmation")).length, 1);
+});
+
+it("does not force a search for a long message or a factual question", async () => {
+  const { chat } = recordingChat([
+    call("t1", "search_hotels", { ...dates, city_id: 7, guests: 2 }), { id: "r1", output: [], output_text: `Try [Hotel](${url}).` },
+    { id: "q", output: [], output_text: "Підтвердіть, будь ласка: потрібен сніданок?" },
+  ]);
+  const first = await chat.respond("Hotels in Lviv");
+  const second = await chat.respond("Розкажи детальніше про сніданки та паркінг у цьому готелі", first.response_id);
+  assert.match(second.message, /сніданок/);
+});

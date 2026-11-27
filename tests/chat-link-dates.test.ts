@@ -30,7 +30,7 @@ it("adds dates after a search, retains them for details and replaces them when t
   const c=await chat.respond("Change my dates",b.response_id);
   assert(c.message.includes("?dateArrival=31.12.2026&dateDeparture=02.01.2027"));
   assert(!c.message.includes("09.12.2026"));
-  assert.deepEqual(requests.at(-1).metadata,{chat_language:"en",...next});
+  assert.deepEqual(requests.at(-1).metadata,{chat_language:"en",...next,trip:'{"h":14807}'});
 });
 
 it("restores stay metadata after restart even when the new message determines its language",async()=>{
