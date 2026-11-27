@@ -50,7 +50,7 @@ const hotelFromAnswer = text => {
 const chats = [...byChat.entries()].map(([id, items]) => {
   const users = items.filter(item => item.role === 'user').map(item => item.message);
   const answers = items.filter(item => item.role === 'assistant');
-  return { id, context: items[0].chat_context, language: items[0].chat_language, users, answers, hotel: items[0].chat_context === 'hotel' ? hotelFromAnswer(answers[0]?.message) : undefined };
+  return { id, context: items[0].chat_context, language: items[0].chat_language, users, answers, hotel: items[0].chat_context === 'hotel' ? answers.map(answer => hotelFromAnswer(answer.message)).find(Boolean) : undefined };
 }).filter(chat => chat.users.length >= 1);
 
 function pick(list, count) {
