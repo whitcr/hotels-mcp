@@ -56,7 +56,7 @@ it("keeps the trip in the server and sends it with every request, updating it wh
   const { chat, requests } = recordingChat([
     call("t1", "resolve_destination", { query: "Львів", language: "uk" }),
     call("t2", "search_hotels", searchArgs), { id: "r1", output: [], output_text: `Try [Hotel](${url}).` },
-    call("t3", "search_hotels", { ...searchArgs, check_in: "2026-12-20", check_out: "2026-12-22", budget_max: undefined }), { id: "r2", output: [], output_text: `Again [Hotel](${url}).` },
+    call("t3", "search_hotels", { ...searchArgs, check_in: "2026-12-20", check_out: "2026-12-22", budget_max: undefined, clear_budget: true }), { id: "r2", output: [], output_text: `Again [Hotel](${url}).` },
   ]);
   const first = await chat.respond("Hotels in Lviv");
   const second = await chat.respond("Better 20-22 December", first.response_id);
@@ -88,4 +88,22 @@ it("does not force a search for a long message or a factual question", async () 
   const first = await chat.respond("Hotels in Lviv");
   const second = await chat.respond("Розкажи детальніше про сніданки та паркінг у цьому готелі", first.response_id);
   assert.match(second.message, /сніданок/);
+});
+
+it("keeps the budget when a later search omits it and drops it only on request", async () => {
+  const sent: any[] = [];
+  const chat = new HotelChat("k", "m", async (_name, args) => { sent.push(args); return searchOutput; });
+  const queue: unknown[] = [
+    call("a", "search_hotels", searchArgs), { id: "r1", output: [], output_text: `One [Hotel](${url}).` },
+    call("b", "search_hotels", { city_id: 7, ...dates, guests: 2 }), { id: "r2", output: [], output_text: `Two [Hotel](${url}).` },
+    call("c", "search_hotels", { city_id: 7, ...dates, guests: 2, clear_budget: true }), { id: "r3", output: [], output_text: `Three [Hotel](${url}).` },
+  ];
+  (chat as any).client = { responses: { retrieve: async () => ({ metadata: {} }), create: async () => queue.shift() } };
+  const one = await chat.respond("Find hotels");
+  const two = await chat.respond("Show other options", one.response_id);
+  await chat.respond("Any price", two.response_id);
+  assert.equal(sent[1].budget_max, 2000);
+  assert.equal(sent[1].budget_type, "total");
+  assert.equal(sent[2].budget_max, undefined);
+  assert.equal("clear_budget" in sent[2], false);
 });

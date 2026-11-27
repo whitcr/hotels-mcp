@@ -182,6 +182,7 @@ const tools: Tool[] = [
         budget_max: { type: "number", exclusiveMinimum: 0, description: "Maximum budget in UAH. Omit when the customer gave no budget; the tool then returns economy, mid and comfort options." },
         budget_type: { type: "string", enum: ["total", "per_night"] },
         budget_currency: { type: "string", enum: ["UAH"] },
+        clear_budget: { type: "boolean", description: "Set true only when the customer explicitly drops the price limit (for example asks for any price or for more expensive options without a new limit). Otherwise the budget already known is kept." },
         stars: { type: "array", items: { type: "integer", minimum: 1, maximum: 5 } },
         hotel_types: { type: "array", maxItems: 20, items: { type: "integer", minimum: 1 }, description: "Known Hotels24 property type IDs only when specified by the customer." },
         exclude_hostels: { type: "boolean" },
@@ -287,7 +288,7 @@ function tripNote(trip: TripState, stay: LinkStay | undefined, guests: number | 
   }
   if (trip.hotel_id) parts.push(`hotel under discussion: ${hotelName ?? "the hotel discussed earlier"} (hotel id ${trip.hotel_id})`);
   if (!parts.length) return "";
-  return `\n\nKNOWN TRIP DETAILS (kept by the server from this conversation): ${parts.join("; ")}. These are the last values used. The customer's newest words override any of them: when they change a value, use the new one in the next tool call. Never ask for a value listed here and never ask the customer to reconfirm it; if city, dates and guests are all listed, search or check availability at once.`;
+  return `\n\nKNOWN TRIP DETAILS (kept by the server from this conversation): ${parts.join("; ")}. These are the last values used. The customer's newest words override any of them: when they change a value, use the new one in the next tool call. Never ask for a value listed here and never ask the customer to reconfirm it; the budget stays in force for later searches until the customer names another one or drops it (then pass a new budget, or clear_budget true to remove the limit, for example for "show more expensive options" without a new limit); if city, dates and guests are all listed, search or check availability at once.`;
 }
 
 /** The customer sent a short reply and the assistant answered with another confirmation question although the trip is fully known. */
@@ -610,10 +611,20 @@ export class HotelChat {
               if (trip.city_id !== cityId) { trip.city = lastResolveQuery || undefined; delete trip.hotel_id; }
               trip.city_id = cityId;
             }
+            // The budget stays until the customer names another one or drops it; a search that simply omits it keeps the old limit.
+            const clearBudget = args.clear_budget === true;
+            delete args.clear_budget;
             const min = positive(args.budget_min), max = positive(args.budget_max);
-            if (min) trip.budget_min = min; else delete trip.budget_min;
-            if (max) trip.budget_max = max; else delete trip.budget_max;
-            if (args.budget_type === "total" || args.budget_type === "per_night") trip.budget_type = args.budget_type; else delete trip.budget_type;
+            if (clearBudget) { delete trip.budget_min; delete trip.budget_max; delete trip.budget_type; }
+            else if (min || max) {
+              if (min) trip.budget_min = min; else delete trip.budget_min;
+              if (max) trip.budget_max = max; else delete trip.budget_max;
+              if (args.budget_type === "total" || args.budget_type === "per_night") trip.budget_type = args.budget_type;
+            } else {
+              if (trip.budget_min) args.budget_min = trip.budget_min;
+              if (trip.budget_max) args.budget_max = trip.budget_max;
+              if (trip.budget_type && (trip.budget_min || trip.budget_max)) args.budget_type = trip.budget_type;
+            }
           }
           if (call.name === "check_hotel_availability" && Number.isInteger(args.hotel_id) && args.hotel_id > 0) trip.hotel_id = args.hotel_id;
           if (call.name === "get_hotel_details" && Array.isArray(args.hotel_ids) && args.hotel_ids.length === 1 && Number.isInteger(args.hotel_ids[0]) && args.hotel_ids[0] > 0) trip.hotel_id = args.hotel_ids[0];
