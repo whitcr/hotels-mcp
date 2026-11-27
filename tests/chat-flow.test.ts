@@ -107,3 +107,36 @@ it("keeps the budget when a later search omits it and drops it only on request",
   assert.equal(sent[2].budget_max, undefined);
   assert.equal("clear_budget" in sent[2], false);
 });
+
+const callLine = (text: string) => `${text}\nCALL_CENTER: {}`;
+
+function callChat(queue: unknown[]) {
+  const requests: any[] = [];
+  const chat = new HotelChat("k", "m", async () => searchOutput);
+  (chat as any).client = { responses: { retrieve: async () => ({ metadata: {} }), create: async (params: any) => { requests.push(params); return queue.shift(); } } };
+  return { chat, requests };
+}
+
+it("offers the call once, not in two answers in a row, and always when the customer asks for a person", async () => {
+  const { chat, requests } = callChat([
+    { id: "r1", output: [], output_text: callLine("Early check-in must be agreed with the hotel; our team will gladly help - just call us.") },
+    { id: "r2", output: [], output_text: callLine("Please call us about the fridge.") },
+    { id: "r2b", output: [], output_text: "The page does not specify it; you can ask the hotel in the booking comment." },
+    { id: "r3", output: [], output_text: callLine("Of course, our team will talk to you.") },
+  ]);
+  const opts = { call: true };
+  const one = await chat.respond("Can I check in at 4 am?", undefined, "en", undefined, opts);
+  assert.notEqual(one.call_help, null);
+  const two = await chat.respond("Is there a fridge in the room?", one.response_id, "en", undefined, opts);
+  assert.equal(two.call_help, null);
+  assert(!/call us/i.test(two.message));
+  assert.equal(requests.filter(request => JSON.stringify(request.input).includes("Do not offer the call")).length, 1);
+  const three = await chat.respond("I want to talk to a person", two.response_id, "en", undefined, opts);
+  assert.notEqual(three.call_help, null);
+});
+
+it("tells the model when the call is for exceptions and not for missing details", async () => {
+  const { chat, requests } = callChat([{ id: "r", output: [], output_text: "Hi." }]);
+  await chat.respond("Hi", undefined, "en", undefined, { call: true });
+  assert.match(String(requests[0].instructions), /NOT for details the data simply does not list/);
+});

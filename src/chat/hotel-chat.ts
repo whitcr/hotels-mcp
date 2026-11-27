@@ -68,6 +68,8 @@ CALL BUTTON: the interface can show a button that calls the Hotels24 call center
 - When the customer needs something you cannot confirm from the returned data and that has to be clarified with the hotel or by phone (for example early or late check-in or check-out, a stay of a few hours, special requests, exceptions, discounts, deposits, cancelling or changing a reservation, a wish to talk to a person, a long-term stay, an unanswered question about prices of services), or asks for the hotel's own phone: first say what you do know, then warmly offer the call: speak as the Hotels24 team ("we"), friendly and short, for example "Our team will gladly help you clarify this and, if you wish, help with the booking - just call us" (translate naturally to the response language). Never call them "an agent" or "an operator", never say the call is for obtaining contact details or a phone number, and do not sound formal or like a disclaimer.
 - Then add on its own line, after the text and before the QUICK_REPLIES line: CALL_CENTER: {"hotel_id":123} with the internal id of that hotel from the tool results or the page context, or CALL_CENTER: {} when no particular hotel is meant. The line is hidden; the interface shows the button with the number. Do not write the phone number or the word "button" in the text.
 - Do not add the line for questions you can answer fully from the data.
+- The call is only for what people must settle: exceptions to standard rules (early or late check-in or check-out, a stay of a few hours), special requests, deposits, cancelling or changing a reservation, a long-term stay, a wish to talk to a person, a complaint, or when the customer asks for the hotel's phone. It is NOT for details the data simply does not list (what is in a room, whether a service is included, the price of a spa or sauna, photos, floors): for those say in one sentence that the page does not specify it and that they can ask the hotel in the comment field of the booking; do not add the CALL_CENTER line and do not write "call us".
+- Offer the call at most twice in one conversation and never in two answers in a row, unless the customer asks for a person or a phone. Never repeat the call offer after the customer ignored it.
 - If the customer asks for the hotel's own phone number, still explain kindly that Hotels24 does not publish direct hotel contacts, and in the same breath offer the same friendly call to us as the better way to get their question solved.`;
 
 function instructions(language: ChatLanguage, cardsMode = false, callButton = false, bookingForm = false): string {
@@ -291,6 +293,11 @@ function tripNote(trip: TripState, stay: LinkStay | undefined, guests: number | 
   return `\n\nKNOWN TRIP DETAILS (kept by the server from this conversation): ${parts.join("; ")}. These are the last values used. The customer's newest words override any of them: when they change a value, use the new one in the next tool call. Never ask for a value listed here and never ask the customer to reconfirm it; the budget stays in force for later searches until the customer names another one or drops it (then pass a new budget, or clear_budget true to remove the limit, for example for "show more expensive options" without a new limit); if city, dates and guests are all listed, search or check availability at once.`;
 }
 
+/** The customer themselves asks for a person or a phone: then the call may always be offered. */
+function asksForPerson(text: string): boolean {
+  return /зателефон|подзвон|телефон|дзвін|звонок|позвон|оператор|співробітник|сотрудник|менеджер|живо|людин|человек|\bcall\b|\bphone\b|operator|human|\bagent\b|manager/i.test(text);
+}
+
 /** The customer sent a short reply and the assistant answered with another confirmation question although the trip is fully known. */
 function repeatsKnownQuestion(customer: string, answer: string): boolean {
   if (customer.trim().length > 25) return false;
@@ -381,6 +388,8 @@ export class HotelChat {
   private readonly stays = new Map<string, LinkStay | undefined>();
   private readonly guests = new Map<string, number | undefined>();
   private readonly trips = new Map<string, TripState>();
+  /** How often the call was offered in this conversation and whether the last answer offered it. */
+  private readonly callStates = new Map<string, { n: number; last: boolean }>();
   private readonly references = new Map<string, Map<number, string>>();
 
   /** Set when the model rejected the configured reasoning depth: from then on it is simply not sent. */
@@ -460,6 +469,7 @@ export class HotelChat {
     let stay = previousResponseId ? this.stays.get(previousResponseId) : undefined;
     let knownGuests = previousResponseId ? this.guests.get(previousResponseId) : undefined;
     let trip: TripState = { ...(previousResponseId ? this.trips.get(previousResponseId) : undefined) };
+    let callState = { ...(previousResponseId ? this.callStates.get(previousResponseId) : undefined) } as { n?: number; last?: boolean };
     if (previousResponseId) {
       language ??= this.languages.get(previousResponseId);
       if (!this.stays.has(previousResponseId) || !language) {
@@ -470,12 +480,14 @@ export class HotelChat {
         const storedGuests = Number(previous.metadata?.guests);
         knownGuests = Number.isInteger(storedGuests) && storedGuests > 0 ? storedGuests : undefined;
         trip = readTrip(previous.metadata?.trip);
+        const stored = /^(\d{1,2})(L?)$/.exec(String(previous.metadata?.callhelp ?? ""));
+        callState = stored ? { n: Number(stored[1]), last: stored[2] === "L" } : {};
       }
     }
     language ??= validLanguage(languageHint) ?? "uk";
     const hotelNameOf = (id?: number) => id === undefined ? undefined : cards.get(id)?.name ?? (options.page?.hotel_id === id ? options.page.hotel_name : undefined);
     const policy = () => instructions(language, cardsMode, callButton, bookingForm) + tripNote(trip, stay, knownGuests, hotelNameOf(trip.hotel_id));
-    const metadata = (): Record<string, string> => ({ chat_language: language, ...(stay ?? {}), ...(knownGuests ? { guests: String(knownGuests) } : {}), ...(tripMetadata(trip) ? { trip: tripMetadata(trip)! } : {}) });
+    const metadata = (): Record<string, string> => ({ chat_language: language, ...(stay ?? {}), ...(knownGuests ? { guests: String(knownGuests) } : {}), ...(tripMetadata(trip) ? { trip: tripMetadata(trip)! } : {}), ...(callState.n ? { callhelp: `${Math.min(callState.n, 99)}${callState.last ? "L" : ""}` } : {}) });
     const links = new Map(previousResponseId ? this.references.get(previousResponseId) : undefined);
     const cards = new Map<number, HotelCard>();
     const analytics: ChatAnalytics[] = [];
@@ -522,6 +534,8 @@ export class HotelChat {
         if (cardsMode && searchFoundHotels && !recommended.items.some(item => cards.has(item.id)) && !cardsForAnswer(linked.text, cards, stay).length) {
           issues.push("Add the hidden line RECOMMENDED: [ids] with the internal ids of the hotels to show as cards, placed before the quick replies line.");
         }
+        const callBlocked = callState.n !== undefined && callState.n > 0 && (callState.last === true || callState.n >= 2) && !asksForPerson(message);
+        if (callButton && callReq.call && callBlocked) issues.push("Do not offer the call to the call center again now: you already offered it in this conversation. Answer without any call offer, without the CALL_CENTER line and without the words \"call us\"; if something is not in the data, say it is not specified and suggest asking the hotel in the booking comment.");
         if (!linked.text.trim()) issues.push("Write a visible reply before the optional quick replies line.");
         if (linked.unverified) issues.push("Remove recommendations or links whose URLs have not been verified. Use only the exact verified URLs in this list: " + JSON.stringify([...links.values()]));
         if (issues.length) {
@@ -554,6 +568,7 @@ export class HotelChat {
           this.stays.delete(oldest);
           this.guests.delete(oldest);
           this.trips.delete(oldest);
+          this.callStates.delete(oldest);
         }
         // Instruction text or a secret in an answer never reaches the customer.
         const leaked = looksLikePromptLeak(linked.text);
@@ -571,7 +586,10 @@ export class HotelChat {
           }
         }
         let callHelp: CallHelp | null = null;
-        if (callButton && callReq.call && !leaked) {
+        const allowCall = !(callState.n !== undefined && callState.n > 0 && (callState.last === true || callState.n >= 2) && !asksForPerson(message));
+        callState = { n: (callState.n ?? 0) + (callButton && callReq.call && !leaked && allowCall ? 1 : 0), last: Boolean(callButton && callReq.call && !leaked && allowCall) };
+        this.callStates.set(response.id, { n: callState.n ?? 0, last: callState.last ?? false });
+        if (callButton && callReq.call && !leaked && allowCall) {
           const id = callReq.call.hotel_id;
           const card = id !== undefined ? cards.get(id) : undefined;
           const onPage = id !== undefined && options.page?.hotel_id === id && options.page.hotel_name ? options.page.hotel_name : undefined;
