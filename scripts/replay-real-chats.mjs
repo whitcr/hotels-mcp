@@ -128,7 +128,7 @@ if (!flag('baseline')) {
   const { HotelChat } = await import('../dist/src/chat/hotel-chat.js');
   const model = env.OPENAI_MODEL || 'gpt-6-luna';
   const headers = { 'content-type': 'application/json', authorization: `Bearer ${env.MCP_AUTH_TOKEN}`, accept: 'application/json, text/event-stream' };
-  const deadline = setTimeout(() => { writeFileSync(OUT, JSON.stringify({ ...report, aborted: 'deadline' }, null, 2)); process.exit(2); }, 40 * 60 * 1000);
+  const deadline = setTimeout(() => { writeFileSync(OUT, JSON.stringify({ ...report, aborted: 'deadline' }, null, 2)); process.exit(2); }, Number(env.REPLAY_DEADLINE_MIN || 90) * 60 * 1000);
 
   async function callTool(name, args) {
     const response = await fetch(base + '/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call', params: { name, arguments: args } }), signal: AbortSignal.timeout(60000) });
