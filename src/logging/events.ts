@@ -14,6 +14,8 @@ export const telemetrySchema = z.object({
   call: z.boolean().optional(),
   /** The widget can open a booking form. The server still decides who may use it (CHAT_BOOKING_AUDIENCE). */
   booking: z.boolean().optional(),
+  /** The widget can show the booking-help block (cabinet login and callback request). */
+  support: z.boolean().optional(),
   /** The page the customer is viewing: a weak default for the assistant. */
   page: z.object({
     type: z.string().max(30).optional(), path: z.string().max(300).optional(),
@@ -37,7 +39,7 @@ export interface ChatEvent {
   chat_id: string;
   request_id: string;
   environment: string;
-  event_type: "user_message" | "assistant_message" | "error" | "integration_test" | "search_result" | "hotels_shown" | "ui_click" | "abuse_blocked" | "call_offered" | "booking_started" | "tool_error";
+  event_type: "user_message" | "assistant_message" | "error" | "integration_test" | "search_result" | "hotels_shown" | "ui_click" | "abuse_blocked" | "call_offered" | "booking_started" | "tool_error" | "booking_help_shown";
   role: VisitorRole | "assistant" | null;
   message: string | null;
   chat_language: string | null;

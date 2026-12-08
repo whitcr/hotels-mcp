@@ -1,5 +1,5 @@
-const MARKERS = ["QUICK_REPLIES:", "RECOMMENDED:", "CALL_CENTER:", "BOOKING:"];
-const quickRepliesLine = /^[ \t]*(?:RECOMMENDED|CALL_CENTER|BOOKING)|QUICK_REPLIES[ \t]*:/im;
+const MARKERS = ["QUICK_REPLIES:", "RECOMMENDED:", "CALL_CENTER:", "BOOKING:", "BOOKING_HELP:"];
+const quickRepliesLine = /^[ \t]*(?:RECOMMENDED|CALL_CENTER|BOOKING_HELP|BOOKING)|QUICK_REPLIES[ \t]*:/im;
 const openLink = /^\[[^\]\n]*(?:\](?:\([^)\s]*)?)?$/;
 const completeLink = /\[([^\]\n]+)\]\([^)\s]*\)/g;
 

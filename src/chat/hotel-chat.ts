@@ -10,6 +10,7 @@ import { DeltaFilter } from "./stream-filter.js";
 import { splitRecommended } from "./recommended.js";
 import { splitCallRequest } from "./call-request.js";
 import { splitBookingRequest } from "./booking-request.js";
+import { splitBookingHelp } from "./booking-help.js";
 import { abuseReply, detectPromptInjection, looksLikePromptLeak } from "./abuse.js";
 import { randomUUID } from "node:crypto";
 import { ChatGenerationError, UsageAccumulator, type ChatUsage } from "./usage.js";
@@ -60,6 +61,13 @@ CONVERSATION FLOW (these rules win over any earlier rule that makes you ask more
 - When the customer says the price on the hotel page is lower than the price you found: the page shows the hotel's cheapest room type, and that type is often not free on every night of the chosen dates (for a longer stay each night must be free). Before answering, also run check_hotel_availability for the FIRST NIGHT alone (and for a short stay of 2-3 nights if the stay is long): the cheap type is often free for single nights and the page price is shown per night. Then say in one or two sentences which dates the cheapest type is available (for example "the 600 UAH room is free for the night of 17.01, but not for the whole stay") and offer to check other nights. Never call the page price wrong and never guess other reasons.
 - If the customer is irritated or swears, apologise briefly once, do not defend yourself, and immediately offer the shortest next step or the call.`;
 
+/** Only when the widget can show the booking-help block. */
+const SUPPORT_RULES = `
+BOOKING HELP: the interface can show a block with a link to the Hotels24 personal cabinet login and a "Leave a callback request" button.
+- When the customer asks about an EXISTING reservation (its status, details, confirmation or documents, a missing e-mail, changing or cancelling it, "I booked", a booking number, logging in to the cabinet), say in one or two short sentences that the details of the reservation are in the personal cabinet (login by a code sent to the phone used for the booking) and that they can leave a callback request if that does not help. Then add on its own line, after the text and before the QUICK_REPLIES line: BOOKING_HELP: {}. The line is hidden; do not mention the button, the link or the word "block".
+- Never ask for, repeat or look up a booking number, name, phone number or e-mail in the chat, and never claim to know a reservation's status.
+- Add the CALL_CENTER line as well only when the customer asks for a phone or a person.`;
+
 /** The page the customer is on is a weak default, never the truth about their request. */
 const PAGE_RULES = `
 PAGE CONTEXT: the customer message may end with a "Page context" block (path, title and heading of the page they are viewing, or the hotel page). It is a weak DEFAULT, never a statement of what they want.
@@ -78,7 +86,7 @@ CALL BUTTON: the interface can show a button that calls the Hotels24 call center
 - Offer the call at most twice in one conversation and never in two answers in a row, unless the customer asks for a person or a phone. Never repeat the call offer after the customer ignored it.
 - If the customer asks for the hotel's own phone number, still explain kindly that Hotels24 does not publish direct hotel contacts, and in the same breath offer the same friendly call to us as the better way to get their question solved.`;
 
-function instructions(language: ChatLanguage, cardsMode = false, callButton = false, bookingForm = false): string {
+function instructions(language: ChatLanguage, cardsMode = false, callButton = false, bookingForm = false, supportBlock = false): string {
   const today = todayInKyiv();
   const weekendStart = new Date(`${today}T00:00:00Z`);
   const weekday = weekendStart.getUTCDay();
@@ -141,7 +149,7 @@ Whenever the customer has specified a complete stay, include its current check_i
 When asked to repeat a hotel link or discuss a hotel from an earlier turn, refresh its get_hotel_details before answering so its URL is verified again even after a process restart. Do not guess or edit any hotel slug.
 All totalPrice and pricePerNight values already cover ALL pricedGuests. Never multiply those values again. When priceBasis=bed, explicitly describe quantity beds in shared accommodation, not a private room; unitTotalPrice and unitPricePerNight are per bed and must not be presented as the group total. For room prices, state that the displayed amount covers the requested guests. For no-hostel requests, only recommend results with isHostel=false; this also excludes private rooms inside a hostel.
 Disclose partial service matches and minimum stay alternatives as instructed by the search tool. Do not give an availability or price guarantee for a minimum stay alternative. Mention the total or nightly price clearly and say that availability and prices should be rechecked before booking. If no result matches the confirmed budget, say so and suggest changing one constraint. When a tool reports invalid or past dates, ask for valid future dates instead of retrying. Never expose tool internals, API keys, raw JSON, or internal errors.`;
-  const extra = FLOW_RULES + PAGE_RULES + REVIEW_RULES + (callButton ? CALL_RULES : "") + (bookingForm ? BOOKING_RULES : "");
+  const extra = FLOW_RULES + PAGE_RULES + REVIEW_RULES + (callButton ? CALL_RULES : "") + (bookingForm ? BOOKING_RULES : "") + (supportBlock ? SUPPORT_RULES : "");
   if (!cardsMode) return base + extra;
   return base.replace("Render each hotel name as a Markdown link using its returned url. Add one or two factual sentences based only on returned descriptions, facilities, location, matchReasons, and live prices.",
     "Each recommended hotel is shown as a card, so do not describe it in the text; write its one-sentence card summary instead, based only on returned descriptions, facilities, location, matchReasons, and live prices.") + CARDS_RULES + extra;
@@ -336,7 +344,7 @@ function groupHelpLine(language: ChatLanguage): string {
 
 /** Privacy-safe funnel facts about one turn; never contains message text. */
 export interface ChatAnalytics {
-  kind: "search_result" | "hotels_shown" | "abuse_blocked" | "call_offered" | "booking_started" | "tool_error";
+  kind: "search_result" | "hotels_shown" | "abuse_blocked" | "call_offered" | "booking_started" | "tool_error" | "booking_help_shown";
   detail: Record<string, string | number | boolean | number[]>;
 }
 
@@ -361,7 +369,7 @@ export interface ChatStreamHooks {
 }
 
 export interface PageContext { type?: string; path?: string; title?: string; h1?: string; hotel_id?: number; hotel_name?: string }
-export interface ChatOptions { cards?: boolean; call?: boolean; booking?: boolean; page?: PageContext }
+export interface ChatOptions { cards?: boolean; call?: boolean; booking?: boolean; support?: boolean; page?: PageContext }
 
 /** Opens the booking form in the widget; the server side re-checks availability and price. */
 export interface BookingIntent { hotel_id: number; block_id?: number; guests: number; check_in: string; check_out: string }
@@ -394,6 +402,8 @@ export interface ChatResult {
   call_help: CallHelp | null;
   /** The customer wants to book: the widget opens the booking form. */
   booking_intent: BookingIntent | null;
+  /** The customer asks about an existing reservation: the widget shows the cabinet login and the callback request. */
+  booking_help: boolean;
   /** The conversation must start over (an attempt to hijack the assistant). */
   reset: boolean;
   /** Internal diagnostics only; the server logs it and never sends it to the browser. */
@@ -435,6 +445,7 @@ export class HotelChat {
     const cardsMode = options.cards === true;
     const callButton = options.call === true;
     const bookingForm = options.booking === true;
+    const supportBlock = options.support === true;
     // Hijack attempts are answered at once, without a model call: no tokens are spent and the chat starts over.
     const ownWords = message.split(/\n\nHotel page context/i)[0] ?? message;
     if (detectPromptInjection(ownWords)) {
@@ -442,7 +453,7 @@ export class HotelChat {
       return {
         response_id: `blocked_${randomUUID()}`, message: abuseReply(blockedLanguage), language: blockedLanguage,
         usage: { input_tokens: 0, output_tokens: 0 }, quick_replies: [], hotel_cards: [], handoff: null, call_help: null, reset: true,
-        analytics: [{ kind: "abuse_blocked", detail: { reason: "prompt_injection" } }], timing: { model_ms: [], tools: [] }, booking_intent: null,
+        analytics: [{ kind: "abuse_blocked", detail: { reason: "prompt_injection" } }], timing: { model_ms: [], tools: [] }, booking_intent: null, booking_help: false,
       };
     }
     const safely = (action: () => void) => { try { action(); } catch { /* A closed client must not abort the answer. */ } };
@@ -504,7 +515,7 @@ export class HotelChat {
     }
     language ??= validLanguage(languageHint) ?? "uk";
     const hotelNameOf = (id?: number) => id === undefined ? undefined : cards.get(id)?.name ?? (options.page?.hotel_id === id ? options.page.hotel_name : undefined);
-    const policy = () => instructions(language, cardsMode, callButton, bookingForm) + tripNote(trip, stay, knownGuests, hotelNameOf(trip.hotel_id));
+    const policy = () => instructions(language, cardsMode, callButton, bookingForm, supportBlock) + tripNote(trip, stay, knownGuests, hotelNameOf(trip.hotel_id));
     const metadata = (): Record<string, string> => ({ chat_language: language, ...(stay ?? {}), ...(knownGuests ? { guests: String(knownGuests) } : {}), ...(tripMetadata(trip) ? { trip: tripMetadata(trip)! } : {}), ...(callState.n ? { callhelp: `${Math.min(callState.n, 99)}${callState.last ? "L" : ""}` } : {}) });
     const links = new Map(previousResponseId ? this.references.get(previousResponseId) : undefined);
     const cards = new Map<number, HotelCard>();
@@ -542,7 +553,8 @@ export class HotelChat {
         let recommended = splitRecommended(answer.text);
         let callReq = splitCallRequest(recommended.text);
         let bookingReq = splitBookingRequest(callReq.text);
-        let linked = normalizeHotelLinks(bookingReq.text, links, stay);
+        let helpReq = splitBookingHelp(bookingReq.text);
+        let linked = normalizeHotelLinks(helpReq.text, links, stay);
         const issues = answerIssues(linked.text, language);
         const listed = cardsMode ? cardsForIds(recommended.items, cards, stay) : [];
         const lowered = linked.text.toLocaleLowerCase();
@@ -567,7 +579,8 @@ export class HotelChat {
           recommended = splitRecommended(answer.text);
           callReq = splitCallRequest(recommended.text);
           bookingReq = splitBookingRequest(callReq.text);
-          linked = normalizeHotelLinks(bookingReq.text, links, stay);
+          helpReq = splitBookingHelp(bookingReq.text);
+          linked = normalizeHotelLinks(helpReq.text, links, stay);
           // An unverified link is not worth failing the whole turn: keep the words, drop the link.
           if (linked.unverified && !answerIssues(linked.text, language).length) {
             linked = { text: stripUnverifiedLinks(linked.text, links, stay), unverified: false };
@@ -603,6 +616,8 @@ export class HotelChat {
             analytics.push({ kind: "booking_started", detail: { hotel_id: hotelId, guests: knownGuests, with_room: Boolean(bookingReq.booking.block_id) } });
           }
         }
+        const bookingHelp = supportBlock && helpReq.help && !leaked;
+        if (bookingHelp) analytics.push({ kind: "booking_help_shown", detail: {} });
         let callHelp: CallHelp | null = null;
         const allowCall = !(callState.n !== undefined && callState.n > 0 && (callState.last === true || callState.n >= 2) && !asksForPerson(message));
         callState = { n: (callState.n ?? 0) + (callButton && callReq.call && !leaked && allowCall ? 1 : 0), last: Boolean(callButton && callReq.call && !leaked && allowCall) };
@@ -619,7 +634,7 @@ export class HotelChat {
           ? { reason: "large_group" as const, form_url: GROUP_FORM_URL, phone: CALL_CENTER_PHONE } : null;
         return {
           response_id: response.id, message: formatAnswerDates(withoutBold(largestGroup >= GROUP_HANDOFF_GUESTS && !linked.text.includes(GROUP_FORM_URL) ? `${linked.text}\n\n${groupHelpLine(language)}` : linked.text)), quick_replies: answer.quickReplies, language,
-          usage: usage.snapshot(), hotel_cards: shown, handoff, analytics, timing, call_help: callHelp, booking_intent: bookingIntent, reset: leaked,
+          usage: usage.snapshot(), hotel_cards: shown, handoff, analytics, timing, call_help: callHelp, booking_intent: bookingIntent, booking_help: bookingHelp, reset: leaked,
         };
       }
       toolsThisTurn = true;

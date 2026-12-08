@@ -189,3 +189,25 @@ it("tells the model how to ask for dates and guests, with exact guest numbers", 
   assert.match(text, /cheapest room type/);
   assert.match(text, /FIRST NIGHT alone/);
 });
+
+it("hides the booking-help line, shows the block only to widgets that can draw it, and tells the model the rules only then", async () => {
+  const text = 'Booking details are in the personal cabinet.\nBOOKING_HELP: {}\nQUICK_REPLIES: ["OK"]';
+  const withSupport = recordingChat([{ id: "r1", output: [], output_text: text }]);
+  const yes = await withSupport.chat.respond("Where is my booking?", undefined, "en", undefined, { support: true });
+  assert.equal(yes.booking_help, true);
+  assert(!yes.message.includes("BOOKING_HELP"));
+  assert.match(String(withSupport.requests[0].instructions), /BOOKING HELP:/);
+  assert.equal(yes.analytics.some(item => item.kind === "booking_help_shown"), true);
+  const without = recordingChat([{ id: "r2", output: [], output_text: text }]);
+  const no = await without.chat.respond("Where is my booking?", undefined, "en");
+  assert.equal(no.booking_help, false);
+  assert(!no.message.includes("BOOKING_HELP"));
+  assert.doesNotMatch(String(without.requests[0].instructions), /BOOKING HELP:/);
+});
+
+it("never streams the booking-help line, even split across chunks", async () => {
+  const { DeltaFilter } = await import("../src/chat/stream-filter.js");
+  const filter = new DeltaFilter();
+  const out = ["Details are in the cabinet.\nBOOKING_", "HELP: {}\nQUICK_REPLIES: [\"OK\"]"].map(chunk => filter.push(chunk)).join("") + filter.flush();
+  assert.equal(out, "Details are in the cabinet.");
+});
