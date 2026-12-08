@@ -26,7 +26,7 @@ export const telemetrySchema = z.object({
 /** Frontend funnel events: what was clicked, never free text or personal data. */
 export const uiEventSchema = z.object({
   chat_id: z.string().regex(/^[a-f0-9-]{24,36}$/i),
-  type: z.enum(["hotel_click", "quick_reply_click", "handoff_click", "hotel_card_click", "compare_click", "call_click", "call_copy", "fullscreen_open"]),
+  type: z.enum(["hotel_click", "quick_reply_click", "handoff_click", "hotel_card_click", "compare_click", "call_click", "call_copy", "fullscreen_open", "callback_open", "callback_sent"]),
   hotel_id: z.number().int().positive().optional(),
   environment: z.enum(["prod", "stage", "local"]).optional(),
 });

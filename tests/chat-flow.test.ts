@@ -187,4 +187,5 @@ it("tells the model how to ask for dates and guests, with exact guest numbers", 
   assert.match(text, /Never offer ranges such as "3-4"/);
   assert.match(text, /nearest_without_budget/);
   assert.match(text, /cheapest room type/);
+  assert.match(text, /FIRST NIGHT alone/);
 });
