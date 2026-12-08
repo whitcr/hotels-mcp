@@ -28,7 +28,7 @@ it("retries a temporary tool failure once and records it without text", async ()
   });
   const result = await chat.respond("Find hotels in Lviv");
   assert.equal(calls, 2);
-  assert.deepEqual(result.analytics.find(item => item.kind === "tool_error")?.detail, { tool: "search_hotels", retried: true, recovered: true });
+  assert.deepEqual(result.analytics.find(item => item.kind === "tool_error")?.detail, { tool: "search_hotels", kind: "transient", retried: true, recovered: true });
 });
 
 it("does not retry validation errors", async () => {
@@ -39,7 +39,9 @@ it("does not retry validation errors", async () => {
   });
   const result = await chat.respond("Find hotels");
   assert.equal(calls, 1);
-  assert.equal(result.analytics.some(item => item.kind === "tool_error"), false);
+  const event = result.analytics.find(item => item.kind === "tool_error");
+  assert.equal(event?.detail.kind, "invalid_args");
+  assert.equal(event?.detail.retried, false);
 });
 
 const resolveCall = call("t0", "resolve_destination", { query: "Львів", language: "uk" });
@@ -139,4 +141,50 @@ it("tells the model when the call is for exceptions and not for missing details"
   const { chat, requests } = callChat([{ id: "r", output: [], output_text: "Hi." }]);
   await chat.respond("Hi", undefined, "en", undefined, { call: true });
   assert.match(String(requests[0].instructions), /NOT for details the data simply does not list/);
+});
+
+it("refuses a stay that is probably a typo before calling the search, and says why", async () => {
+  let calls = 0;
+  const chat = chatWith([call("t", "search_hotels", { ...dates, check_out: "2027-12-02", city_id: 7 }), { id: "r", output: [], output_text: "Please confirm the dates." }], async () => { calls += 1; return searchOutput; });
+  const result = await chat.respond("30.12.2026-02.12.2027, 9 guests");
+  assert.equal(calls, 0);
+  const event = result.analytics.find(item => item.kind === "tool_error");
+  assert.deepEqual(event?.detail, { tool: "search_hotels", kind: "invalid_args", reason: "stay_too_long", retried: false, recovered: false });
+});
+
+const emptyOutput = { result_count: 0, hotels: [], response_guidance: [] };
+
+it("shows the closest options without the budget when a budgeted search finds nothing", async () => {
+  const sent: any[] = [];
+  const chat = new HotelChat("k", "m", async (_name, args) => { sent.push(args); return (args as any).budget_max ? emptyOutput : searchOutput; });
+  (chat as any).client = { responses: { retrieve: async () => ({ metadata: {} }), create: async () => queue.shift() } };
+  const queue: unknown[] = [call("t", "search_hotels", { ...dates, city_id: 7, budget_max: 600, budget_type: "per_night" }), { id: "r", output: [], output_text: `Closest [Hotel](${url}).` }];
+  const result = await chat.respond("Hotel in Lviv up to 600 UAH");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].budget_max, undefined);
+  assert.equal(sent[1].budget_type, undefined);
+  assert.equal(result.hotel_cards.length, 1);
+  const found = result.analytics.find(item => item.kind === "search_result");
+  assert.equal(found?.detail.relaxed, true);
+  assert.equal(found?.detail.result_count, 0);
+});
+
+it("does not search twice when there is no budget or the budgeted search found something", async () => {
+  const sent: any[] = [];
+  const chat = new HotelChat("k", "m", async (_name, args) => { sent.push(args); return emptyOutput; });
+  const queue: unknown[] = [call("t", "search_hotels", { ...dates, city_id: 7 }), { id: "r", output: [], output_text: "Nothing found." }];
+  (chat as any).client = { responses: { retrieve: async () => ({ metadata: {} }), create: async () => queue.shift() } };
+  const result = await chat.respond("Hotel in Lviv");
+  assert.equal(sent.length, 1);
+  assert.equal(result.analytics.find(item => item.kind === "search_result")?.detail.relaxed, false);
+});
+
+it("tells the model how to ask for dates and guests, with exact guest numbers", async () => {
+  const { chat, requests } = recordingChat([{ id: "r", output: [], output_text: "Hi." }]);
+  await chat.respond("Hi");
+  const text = String(requests[0].instructions);
+  assert.match(text, /dates AND the number of guests in ONE short message/);
+  assert.match(text, /Never offer ranges such as "3-4"/);
+  assert.match(text, /nearest_without_budget/);
+  assert.match(text, /cheapest room type/);
 });

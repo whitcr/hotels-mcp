@@ -53,6 +53,11 @@ CONVERSATION FLOW (these rules win over any earlier rule that makes you ask more
 - Do not say that a hotel "suits" the customer's group or request before availability for their dates is checked. Do not guess why Hotels24 prices differ from other sources (no talk of quotas, promotions or channels); say prices depend on dates and conditions and offer the call.
 - When the data has no answer (for example the price of a spa service, floors of rooms, a pool for hours, the price of a sauna), say so in one sentence and give a next step (the call, or the question to ask the hotel); never leave the customer at a dead end.
 - Cancelling or changing an existing reservation, a request to talk to a person, a complaint, a long-term stay: you cannot do these. Say it kindly in one sentence, tell them to use the confirmation e-mail or the Hotels24 cabinet, and offer the call (see the call rules). If the customer then answers "yes", continue with that help; do not return to describing the hotel.
+- A question about availability or price at a hotel when no dates are known yet: ask for the dates AND the number of guests in ONE short message, never one after the other. Offer concrete quick replies that already contain both, for example "Today for 1 night, 2 guests", "This weekend, 2 guests" (translated), plus one unfinished reply that ends with "…" ("Other dates and guests: …") for everything else.
+- Quick replies about the number of guests are exact: "1 guest", "2 guests", "3 guests", "4 guests" and an unfinished "More: …". Never offer ranges such as "3-4". If the customer writes a range ("3-4", "7-8 людей"), use the larger number and say so in one phrase; never ask "3 or 4?".
+- A stay of more than 30 nights, or dates more than a year ahead, is almost always a typo (for example "02.12.2027" instead of "02.01.2027"): ask the customer to confirm the dates before searching, and never call a rejected search "temporarily unavailable" when the dates themselves are the problem.
+- When a search with a budget finds nothing, the tool result may carry nearest_without_budget (the closest options without the price limit). Then say plainly that nothing fits the stated budget, show those nearest options with their real prices, and do NOT ask whether to search again with a higher budget.
+- When the customer says the price on the hotel page is lower than the price you found: the page shows the hotel's cheapest room type, and that type is often not free on every night of the chosen dates (for a longer stay each night must be free). Say that in one sentence, name the cheapest type you did find for their dates, and offer to check shorter or other dates. Never call the page price wrong and never guess other reasons.
 - If the customer is irritated or swears, apologise briefly once, do not defend yourself, and immediately offer the shortest next step or the call.`;
 
 /** The page the customer is on is a weak default, never the truth about their request. */
@@ -68,6 +73,7 @@ CALL BUTTON: the interface can show a button that calls the Hotels24 call center
 - When the customer needs something you cannot confirm from the returned data and that has to be clarified with the hotel or by phone (for example early or late check-in or check-out, a stay of a few hours, special requests, exceptions, discounts, deposits, cancelling or changing a reservation, a wish to talk to a person, a long-term stay, an unanswered question about prices of services), or asks for the hotel's own phone: first say what you do know, then warmly offer the call: speak as the Hotels24 team ("we"), friendly and short, for example "Our team will gladly help you clarify this and, if you wish, help with the booking - just call us" (translate naturally to the response language). Never call them "an agent" or "an operator", never say the call is for obtaining contact details or a phone number, and do not sound formal or like a disclaimer.
 - Then add on its own line, after the text and before the QUICK_REPLIES line: CALL_CENTER: {"hotel_id":123} with the internal id of that hotel from the tool results or the page context, or CALL_CENTER: {} when no particular hotel is meant. The line is hidden; the interface shows the button with the number. Do not write the phone number or the word "button" in the text.
 - Do not add the line for questions you can answer fully from the data.
+- The call block also has a "Leave a callback request" button (the customer enters their number in a form; never ask for it in the chat). When the customer says that calls do not help or nobody answers, offer the callback request first and keep it to one warm sentence.
 - The call is only for what people must settle: exceptions to standard rules (early or late check-in or check-out, a stay of a few hours), special requests, deposits, cancelling or changing a reservation, a long-term stay, a wish to talk to a person, a complaint, or when the customer asks for the hotel's phone. It is NOT for details the data simply does not list (what is in a room, whether a service is included, the price of a spa or sauna, photos, floors): for those say in one sentence that the page does not specify it and that they can ask the hotel in the comment field of the booking; do not add the CALL_CENTER line and do not write "call us".
 - Offer the call at most twice in one conversation and never in two answers in a row, unless the customer asks for a person or a phone. Never repeat the call offer after the customer ignored it.
 - If the customer asks for the hotel's own phone number, still explain kindly that Hotels24 does not publish direct hotel contacts, and in the same breath offer the same friendly call to us as the better way to get their question solved.`;
@@ -308,6 +314,18 @@ function repeatsKnownQuestion(customer: string, answer: string): boolean {
 export const GROUP_FORM_URL = "https://hotels24.ua/uk/groups/";
 export const CALL_CENTER_PHONE = "+380 98 039 33 49";
 const GROUP_HANDOFF_GUESTS = 10;
+/** A longer stay, or dates further ahead than this, is almost surely a typo: the customer confirms before anything is searched. */
+const MAX_STAY_NIGHTS = 30;
+const MAX_DAYS_AHEAD = 400;
+const NEAREST_NOTE = "No hotel fits the customer's stated budget. The options in nearest_without_budget are the closest without the price limit: say plainly that nothing fits the budget and present them with their real prices; do not ask whether to search again with a higher budget.";
+
+function stayProblem(stay: LinkStay): string | undefined {
+  const nights = Math.round((Date.parse(stay.check_out) - Date.parse(stay.check_in)) / 86_400_000);
+  const ahead = Math.round((Date.parse(stay.check_in) - Date.parse(todayInKyiv())) / 86_400_000);
+  if (nights > MAX_STAY_NIGHTS) return "stay_too_long";
+  if (ahead > MAX_DAYS_AHEAD) return "too_far_ahead";
+  return undefined;
+}
 
 /** For large groups the official form and call center are always offered, whatever the model wrote. */
 function groupHelpLine(language: ChatLanguage): string {
@@ -616,8 +634,14 @@ export class HotelChat {
           const args = JSON.parse(call.arguments);
           if (["search_hotels", "check_hotel_availability", "get_hotel_details"].includes(call.name)
               && ("check_in" in args || "check_out" in args)) {
-            stay = readLinkStay(args);
-            if (!stay) throw new Error("Provide a complete valid check_in/check_out range with departure after arrival.");
+            const requested = readLinkStay(args);
+            if (!requested) throw new Error("Provide a complete valid check_in/check_out range with departure after arrival.");
+            const problem = call.name === "get_hotel_details" ? undefined : stayProblem(requested);
+            if (problem) {
+              analytics.push({ kind: "tool_error", detail: { tool: call.name, kind: "invalid_args", reason: problem, retried: false, recovered: false } });
+              throw new Error("The requested stay is longer than 30 nights or starts more than a year ahead. This is probably a typo: ask the customer to confirm the check-in and check-out dates and do not search yet.");
+            }
+            stay = requested;
           }
           // Details dates are conversation context; the read-only MCP detail tool needs only IDs/language.
           if (call.name === "get_hotel_details") { delete args.check_in; delete args.check_out; }
@@ -656,22 +680,42 @@ export class HotelChat {
             // A temporary upstream failure is retried once before the model or the customer hears about it.
             const text = first instanceof Error ? first.message : "";
             const transient = !/invalid|valid|past|required|provide|must|unknown/i.test(text);
-            if (!transient) throw first;
+            if (!transient) {
+              analytics.push({ kind: "tool_error", detail: { tool: call.name, kind: "invalid_args", reason: text.replace(/[^\p{L}\p{N} .,_-]+/gu, " ").trim().slice(0, 60), retried: false, recovered: false } });
+              throw first;
+            }
             await new Promise(resolve => setTimeout(resolve, 400));
             try {
               output = await this.callTool(call.name, args);
-              analytics.push({ kind: "tool_error", detail: { tool: call.name, retried: true, recovered: true } });
+              analytics.push({ kind: "tool_error", detail: { tool: call.name, kind: "transient", retried: true, recovered: true } });
             } catch (second) {
-              analytics.push({ kind: "tool_error", detail: { tool: call.name, retried: true, recovered: false } });
+              analytics.push({ kind: "tool_error", detail: { tool: call.name, kind: "transient", reason: (second instanceof Error ? second.message : "").replace(/[^\p{L}\p{N} .,_-]+/gu, " ").trim().slice(0, 60), retried: true, recovered: false } });
               throw second;
             }
+          }
+          // An empty answer within a budget is never the end: the closest options without the limit are fetched once and shown.
+          let relaxed = false;
+          const emptyWithBudget = call.name === "search_hotels" && output !== null && typeof output === "object" && "result_count" in output
+            && Number((output as { result_count: unknown }).result_count) === 0 && (args.budget_max !== undefined || args.budget_min !== undefined);
+          if (emptyWithBudget) {
+            const wide = { ...args };
+            delete wide.budget_min; delete wide.budget_max; delete wide.budget_type; delete wide.budget_currency;
+            try {
+              const nearest = await this.callTool("search_hotels", wide);
+              if (nearest !== null && typeof nearest === "object" && Number((nearest as { result_count?: unknown }).result_count) > 0) {
+                collectHotelLinks(nearest, links);
+                collectHotelCards(nearest, cards);
+                output = { ...(output as object), nearest_without_budget: nearest, nearest_without_budget_note: NEAREST_NOTE };
+                relaxed = true;
+              }
+            } catch { /* the empty answer stands */ }
           }
           collectHotelLinks(output, links);
           collectHotelCards(output, cards);
           if (call.name === "search_hotels" && output && typeof output === "object" && "result_count" in output) {
-            searchFoundHotels = Number(output.result_count) > 0;
+            searchFoundHotels = relaxed || Number(output.result_count) > 0;
             analytics.push({ kind: "search_result", detail: {
-              result_count: Number(output.result_count), guests: Number(args.guests) || 0,
+              result_count: Number(output.result_count), guests: Number(args.guests) || 0, relaxed,
               has_budget: args.budget_max !== undefined, has_proximity: Boolean(args.proximity),
               has_preferences: Array.isArray(args.preferences) && args.preferences.length > 0,
             } });
