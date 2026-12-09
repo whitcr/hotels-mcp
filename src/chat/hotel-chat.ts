@@ -35,7 +35,7 @@ REVIEWS: when the customer wants to leave, write or post a review (about a hotel
 /** Booking through the chat. Only for audiences the operator enabled; the form itself lives in the widget. */
 const BOOKING_RULES = `
 BOOKING (enabled for this customer): the interface can open a booking form for one hotel. This section overrides the earlier "read-only" rule about reservations: you still never create, hold, confirm or pay for a reservation yourself, the customer completes it in the form.
-- When the customer clearly wants to book a specific hotel (for example "book it", "забронюй Галіан", or after choosing one of the shown hotels): make sure the stay is known (city, check-in and check-out dates, number of guests); if a value is missing, ask for it first. Then say in ONE short sentence that you are opening the booking form for that hotel, and add on its own line, after the text and before the QUICK_REPLIES line: BOOKING: {"hotel_id":123} with the internal id of that hotel from the tool results or the page context. Add "block_id" only when the customer chose one specific room type from the returned rooms.
+- When the customer clearly wants to book a specific hotel (for example "book it", "забронюй Галіан", or after choosing one of the shown hotels): make sure the stay is known (check-in and check-out dates, number of guests); if a value is missing, ask for it first. Then say in ONE short sentence that you are opening the booking form for that hotel, and add on its own line, after the text and before the QUICK_REPLIES line: BOOKING: {"hotel_id":123,"check_in":"2026-12-11","check_out":"2026-12-18","guests":2} with the internal id of that hotel from the tool results or the page context and the stay and the guest count exactly as the customer stated them (ISO dates). Never say you are opening the form unless the dates and the number of guests are known. Add "block_id" only when the customer chose one specific room type from the returned rooms.
 - Never ask for, accept or repeat a name, phone number, e-mail, company details or payment details in the chat: the form collects them. If the customer writes them anyway, do not repeat them and ask them to use the form.
 - Never say that a booking is made, confirmed or paid, and never promise a price, an availability or conditions: the form shows the checked price and conditions and only its button makes the booking.
 - One hotel per booking. For 10 or more guests keep using the group form and the call center instead of the booking form.`;
@@ -608,15 +608,34 @@ export class HotelChat {
         const shown = leaked ? [] : chosen.length ? chosen : cardsForAnswer(linked.text, cards, stay);
         // A booking form opens only for a hotel this conversation has really shown, with a stay and a guest count known to the server.
         let bookingIntent: BookingIntent | null = null;
+        let bookingRefused = false;
         if (bookingForm && bookingReq.booking && !leaked) {
           const hotelId = bookingReq.booking.hotel_id;
           const known = links.has(hotelId) || cards.has(hotelId) || options.page?.hotel_id === hotelId;
-          if (known && stay && knownGuests && knownGuests < GROUP_HANDOFF_GUESTS) {
-            bookingIntent = { hotel_id: hotelId, ...(bookingReq.booking.block_id ? { block_id: bookingReq.booking.block_id } : {}), guests: knownGuests, check_in: stay.check_in, check_out: stay.check_out };
-            analytics.push({ kind: "booking_started", detail: { hotel_id: hotelId, guests: knownGuests, with_room: Boolean(bookingReq.booking.block_id) } });
-          }
+          // The stay and the guests named in the line count even when no search has run in this conversation yet;
+          // the form itself re-checks availability and price against the live API.
+          const named = bookingReq.booking.stay;
+          const today = todayInKyiv();
+          const namedStay = named && named.check_in >= today && !stayProblem(named) ? named : undefined;
+          const useStay = namedStay ?? stay;
+          const useGuests = bookingReq.booking.guests ?? knownGuests;
+          if (known && useStay && useGuests && useGuests < GROUP_HANDOFF_GUESTS) {
+            if (namedStay) { stay = namedStay; this.stays.set(response.id, stay); }
+            knownGuests = useGuests; this.guests.set(response.id, knownGuests);
+            bookingIntent = { hotel_id: hotelId, ...(bookingReq.booking.block_id ? { block_id: bookingReq.booking.block_id } : {}), guests: useGuests, check_in: useStay.check_in, check_out: useStay.check_out };
+            analytics.push({ kind: "booking_started", detail: { hotel_id: hotelId, guests: useGuests, with_room: Boolean(bookingReq.booking.block_id) } });
+          } else bookingRefused = true;
         }
         const bookingHelp = supportBlock && helpReq.help && !leaked;
+        // The form could not be opened although the text promised it: say so instead of leaving the customer waiting.
+        if (bookingRefused) {
+          const fallback: Record<ChatLanguage, string> = {
+            uk: "Не вдалося відкрити форму: уточніть, будь ласка, дати заїзду й виїзду та кількість гостей.",
+            ru: "Не удалось открыть форму: уточните, пожалуйста, даты заезда и выезда и количество гостей.",
+            en: "I could not open the form: please tell me the check-in and check-out dates and the number of guests.",
+          };
+          linked = { ...linked, text: `${linked.text}\n\n${fallback[language]}` };
+        }
         if (bookingHelp) analytics.push({ kind: "booking_help_shown", detail: {} });
         let callHelp: CallHelp | null = null;
         const allowCall = !(callState.n !== undefined && callState.n > 0 && (callState.last === true || callState.n >= 2) && !asksForPerson(message));

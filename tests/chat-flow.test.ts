@@ -211,3 +211,22 @@ it("never streams the booking-help line, even split across chunks", async () => 
   const out = ["Details are in the cabinet.\nBOOKING_", "HELP: {}\nQUICK_REPLIES: [\"OK\"]"].map(chunk => filter.push(chunk)).join("") + filter.flush();
   assert.equal(out, "Details are in the cabinet.");
 });
+
+const pageHotel = { hotel_id: 5, hotel_name: "Test Hotel" };
+
+const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+it("opens the booking form from the stay and guests in the BOOKING line, with no search before it", async () => {
+  const [checkIn, checkOut] = [inDays(10), inDays(17)];
+  const { chat } = recordingChat([{ id: "r", output: [], output_text: `Opening the form.\nBOOKING: {"hotel_id":5,"check_in":"${checkIn}","check_out":"${checkOut}","guests":2}` }]);
+  const result = await chat.respond("Book it for 11-18 December, 2 guests", undefined, "en", undefined, { booking: true, page: pageHotel });
+  assert.deepEqual(result.booking_intent, { hotel_id: 5, guests: 2, check_in: checkIn, check_out: checkOut });
+  assert.equal(result.analytics.some(item => item.kind === "booking_started"), true);
+});
+
+it("tells the customer when the promised form cannot be opened", async () => {
+  const { chat } = recordingChat([{ id: "r", output: [], output_text: 'Opening the form.\nBOOKING: {"hotel_id":5}' }]);
+  const result = await chat.respond("Забронюй його", undefined, "uk", undefined, { booking: true, page: pageHotel });
+  assert.equal(result.booking_intent, null);
+  assert.match(result.message, /Не вдалося відкрити форму/);
+});

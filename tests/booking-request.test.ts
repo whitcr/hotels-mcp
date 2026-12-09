@@ -26,3 +26,10 @@ test("stream filter never shows BOOKING", () => {
   assert.ok(!out.includes("BOOKING"));
   assert.ok(out.includes("Відкриваю"));
 });
+
+test("BOOKING line may carry the stay and the guests, and bad values are dropped", () => {
+  const ok = splitBookingRequest('Opening.\nBOOKING: {"hotel_id":5,"check_in":"2026-12-11","check_out":"2026-12-18","guests":2}');
+  assert.deepEqual(ok.booking, { hotel_id: 5, stay: { check_in: "2026-12-11", check_out: "2026-12-18" }, guests: 2 });
+  const bad = splitBookingRequest('Opening.\nBOOKING: {"hotel_id":5,"check_in":"2026-12-18","check_out":"2026-12-11","guests":0}');
+  assert.deepEqual(bad.booking, { hotel_id: 5 });
+});
