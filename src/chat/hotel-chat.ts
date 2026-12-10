@@ -81,6 +81,7 @@ CALL BUTTON: the interface can show a button that calls the Hotels24 call center
 - When the customer needs something you cannot confirm from the returned data and that has to be clarified with the hotel or by phone (for example early or late check-in or check-out, a stay of a few hours, special requests, exceptions, discounts, deposits, cancelling or changing a reservation, a wish to talk to a person, a long-term stay, an unanswered question about prices of services), or asks for the hotel's own phone: first say what you do know, then warmly offer the call: speak as the Hotels24 team ("we"), friendly and short, for example "Our team will gladly help you clarify this and, if you wish, help with the booking - just call us" (translate naturally to the response language). Never call them "an agent" or "an operator", never say the call is for obtaining contact details or a phone number, and do not sound formal or like a disclaimer.
 - Then add on its own line, after the text and before the QUICK_REPLIES line: CALL_CENTER: {"hotel_id":123} with the internal id of that hotel from the tool results or the page context, or CALL_CENTER: {} when no particular hotel is meant. The line is hidden; the interface shows the button with the number. Do not write the phone number or the word "button" in the text.
 - Do not add the line for questions you can answer fully from the data.
+- Whenever you tell the customer to use the call button or the callback request, the CALL_CENTER line is REQUIRED: without it nothing is shown and the customer finds no button. Never point to a button or block that you did not add in this very answer.
 - The call block also has a "Leave a callback request" button (the customer enters their number in a form; never ask for it in the chat). When the customer says that calls do not help or nobody answers, offer the callback request first and keep it to one warm sentence.
 - The call is only for what people must settle: exceptions to standard rules (early or late check-in or check-out, a stay of a few hours), special requests, deposits, cancelling or changing a reservation, a long-term stay, a wish to talk to a person, a complaint, or when the customer asks for the hotel's phone. It is NOT for details the data simply does not list (what is in a room, whether a service is included, the price of a spa or sauna, photos, floors): for those say in one sentence that the page does not specify it and that they can ask the hotel in the comment field of the booking; do not add the CALL_CENTER line and do not write "call us".
 - Offer the call at most twice in one conversation and never in two answers in a row, unless the customer asks for a person or a phone. Never repeat the call offer after the customer ignored it.
@@ -310,6 +311,11 @@ function tripNote(trip: TripState, stay: LinkStay | undefined, guests: number | 
 /** The customer themselves asks for a person or a phone: then the call may always be offered. */
 function asksForPerson(text: string): boolean {
   return /зателефон|подзвон|телефон|дзвін|звонок|позвон|оператор|співробітник|сотрудник|менеджер|живо|людин|человек|\bcall\b|\bphone\b|operator|human|\bagent\b|manager/i.test(text);
+}
+
+/** The customer asks how to call, or for a callback: the call block is then always shown, whatever the model wrote. */
+function asksToCall(text: string): boolean {
+  return /(?:як|как|how)\s+(?:можна\s+|можно\s+|do\s+i\s+|can\s+i\s+)?(?:зателефонувати|подзвонити|позвонить|call|contact|зв.язатися|связаться)|заявк[а-яіїєґ]*\s+на\s+(?:дзвін|передзвін|звон|зв.язок)|передзвон|перезвон|call\s?back|call\s+me|ваш\s+(?:номер\s+)?телефон|номер\s+телефон[а-яіїєґ]*\s+(?:для|щоб|чтобы)/iu.test(text);
 }
 
 /** The customer sent a short reply and the assistant answered with another confirmation question although the trip is fully known. */
@@ -639,10 +645,12 @@ export class HotelChat {
         if (bookingHelp) analytics.push({ kind: "booking_help_shown", detail: {} });
         let callHelp: CallHelp | null = null;
         const allowCall = !(callState.n !== undefined && callState.n > 0 && (callState.last === true || callState.n >= 2) && !asksForPerson(message));
-        callState = { n: (callState.n ?? 0) + (callButton && callReq.call && !leaked && allowCall ? 1 : 0), last: Boolean(callButton && callReq.call && !leaked && allowCall) };
+        // Whenever the text sends the customer to the call block, the block must exist: a direct request for a call or a callback always shows it.
+        const wantCall = callButton && !leaked && Boolean(callReq.call || asksToCall(message));
+        callState = { n: (callState.n ?? 0) + (wantCall && allowCall ? 1 : 0), last: wantCall && allowCall };
         this.callStates.set(response.id, { n: callState.n ?? 0, last: callState.last ?? false });
-        if (callButton && callReq.call && !leaked && allowCall) {
-          const id = callReq.call.hotel_id;
+        if (wantCall && allowCall) {
+          const id = callReq.call?.hotel_id ?? options.page?.hotel_id;
           const card = id !== undefined ? cards.get(id) : undefined;
           const onPage = id !== undefined && options.page?.hotel_id === id && options.page.hotel_name ? options.page.hotel_name : undefined;
           callHelp = { phone: CALL_CENTER_PHONE, ...(card ? { hotel_id: card.id, hotel_name: card.name } : onPage ? { hotel_id: id, hotel_name: onPage.slice(0, 200) } : {}) };

@@ -230,3 +230,15 @@ it("tells the customer when the promised form cannot be opened", async () => {
   assert.equal(result.booking_intent, null);
   assert.match(result.message, /Не вдалося відкрити форму/);
 });
+
+it("always shows the call block when the customer asks how to call or for a callback, even if the model forgot the line", async () => {
+  const { chat } = callChat([
+    { id: "r1", output: [], output_text: "Нажмите заявку на звонок в блоке звонка." },
+    { id: "r2", output: [], output_text: "В каждом номере есть телефон." },
+  ]);
+  const asked = await chat.respond("оставить заявку на звонок", undefined, "ru", undefined, { call: true, page: pageHotel });
+  assert.notEqual(asked.call_help, null);
+  assert.equal(asked.call_help?.hotel_id, 5);
+  const other = await chat.respond("Есть ли телефон в номере?", asked.response_id, "ru", undefined, { call: true, page: pageHotel });
+  assert.equal(other.call_help, null);
+});
