@@ -276,6 +276,21 @@ const chatRoute = (streaming: boolean) => async (request: Request, response: Res
 app.post("/chat", requireAllowedOrigin, rateLimit, requireAuth, chatRoute(false));
 app.post("/chat/stream", requireAllowedOrigin, rateLimit, requireAuth, chatRoute(true));
 
+// A short note for the operator who calls a customer back: what the conversation was about. Server-to-server; nothing is stored.
+app.post("/chat/summary", requireAllowedOrigin, rateLimit, requireAuth, async (request, response) => {
+  const previousResponseId = typeof request.body?.previous_response_id === "string" ? request.body.previous_response_id.trim() : "";
+  if (!hotelChat || !/^resp_[A-Za-z0-9_-]{8,120}$/.test(previousResponseId)) {
+    response.status(400).json({ error: "invalid_request", request_id: response.locals.requestId });
+    return;
+  }
+  try {
+    response.json({ summary: await hotelChat.summarize(previousResponseId) });
+  } catch (error) {
+    console.warn(JSON.stringify({ event: "chat_summary_failed", request_id: response.locals.requestId, status: (error as { status?: number }).status }));
+    response.status(502).json({ error: "summary_unavailable", request_id: response.locals.requestId });
+  }
+});
+
 // Funnel events from the chat widget (clicks). Server-to-server, like /chat; no personal data accepted.
 app.post("/chat/event", requireAllowedOrigin, rateLimit, requireAuth, async (request, response) => {
   const parsed = uiEventSchema.safeParse(request.body);

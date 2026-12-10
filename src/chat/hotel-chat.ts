@@ -11,6 +11,7 @@ import { splitRecommended } from "./recommended.js";
 import { splitCallRequest } from "./call-request.js";
 import { splitBookingRequest } from "./booking-request.js";
 import { splitBookingHelp } from "./booking-help.js";
+import { redactMessage } from "../logging/events.js";
 import { abuseReply, detectPromptInjection, looksLikePromptLeak } from "./abuse.js";
 import { randomUUID } from "node:crypto";
 import { ChatGenerationError, UsageAccumulator, type ChatUsage } from "./usage.js";
@@ -416,6 +417,22 @@ export interface ChatResult {
   timing: { model_ms: number[]; tools: Array<{ name: string; ms: number }> };
 }
 
+const SUMMARY_INSTRUCTIONS = `You write a short handoff note for a Hotels24 call-center operator who is about to phone a customer. The customer chatted with the assistant and then asked for a callback.
+Write in Russian, as plain text: 2 to 5 short lines separated by line breaks, at most 600 characters in total.
+Cover: what the customer wants (city or hotel, dates, number of guests, budget, room type, special wishes), what the assistant found or showed, and what is still unresolved or needs a person (for example early check-in, cancellation, a question the data could not answer).
+Use only facts from the conversation. No greeting, no advice to the operator, no markup, no URLs, and never include a phone number, an e-mail, a name or payment details.`;
+
+/** Plain, short and free of contact data, whatever the model wrote. */
+export function cleanSummary(text: string): string {
+  return redactMessage(text)
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_`#>]+/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim()
+    .slice(0, 700);
+}
+
 export class HotelChat {
   private readonly client: OpenAI;
   private readonly languages = new Map<string, ChatLanguage>();
@@ -436,6 +453,23 @@ export class HotelChat {
     private readonly options: { reasoningEffort?: ReasoningEffort } = {},
   ) {
     this.client = new OpenAI({ apiKey });
+  }
+
+  /** A short note for the operator who will call the customer back: what the conversation was about. */
+  async summarize(previousResponseId: string): Promise<string> {
+    const request = (effort: ReasoningEffort | undefined) => this.client.responses.create({
+      model: this.model, previous_response_id: previousResponseId, instructions: SUMMARY_INSTRUCTIONS,
+      input: "Write the handoff note now.", tools: [], tool_choice: "none", max_output_tokens: 600,
+      ...(effort ? { reasoning: { effort: effort as NonNullable<ResponseCreateParamsNonStreaming["reasoning"]>["effort"] } } : {}),
+    });
+    let response: ModelResponse;
+    try {
+      response = await request(this.reasoningDisabled ? undefined : this.options.reasoningEffort);
+    } catch (error) {
+      if ((error as { status?: number }).status !== 400 || !this.options.reasoningEffort) throw error;
+      response = await request(undefined);
+    }
+    return cleanSummary(response.output_text ?? "");
   }
 
   async respond(message: string, previousResponseId?: string, languageHint?: ChatLanguage, hooks?: ChatStreamHooks, options: ChatOptions = {}): Promise<ChatResult> {

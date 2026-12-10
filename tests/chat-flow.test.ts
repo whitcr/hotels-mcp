@@ -242,3 +242,14 @@ it("always shows the call block when the customer asks how to call or for a call
   const other = await chat.respond("Есть ли телефон в номере?", asked.response_id, "ru", undefined, { call: true, page: pageHotel });
   assert.equal(other.call_help, null);
 });
+
+it("writes a short, contact-free handoff note from the conversation so far", async () => {
+  const { cleanSummary } = await import("../src/chat/hotel-chat.js");
+  assert.equal(cleanSummary("Хочет **котедж** во Львове.\nТел +380 67 123 45 67, a@b.ua, https://hotels24.ua/x"), "Хочет котедж во Львове.\nТел [ТЕЛЕФОН АБО НОМЕР], [EMAIL],");
+  const { chat, requests } = recordingChat([{ id: "r", output: [], output_text: "Ищет номер на 2 гостей 31.12–02.01 в Буковеле, бюджет до 10 000 грн.\nПоказали 3 варианта; нужен ранний заезд." }]);
+  const note = await chat.summarize("resp_previous123");
+  assert.match(note, /Буковеле/);
+  assert.equal(requests[0].previous_response_id, "resp_previous123");
+  assert.match(String(requests[0].instructions), /handoff note for a Hotels24 call-center operator/);
+  assert.deepEqual(requests[0].tools, []);
+});
