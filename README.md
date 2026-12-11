@@ -2,7 +2,7 @@
 
 Журналювання переписок у BigQuery: [налаштування, перевірка та запити українською](BIGQUERY.md).
 
-Production-oriented, read-only MCP adapter over the legacy Hotels24 API. It exposes four tools:
+Production-oriented, read-only MCP adapter over the legacy Hotels24 API. It exposes five tools:
 
 - `resolve_destination`
 - `find_hotel_by_name`
