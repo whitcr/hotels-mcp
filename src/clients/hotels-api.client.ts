@@ -96,6 +96,11 @@ export class HotelsApiClient {
     });
   }
 
+  /** Every hotel of one city (names, types, links). Cached for an hour: the list changes rarely and is large. */
+  getCityHotels(cityId: number, language: string): Promise<unknown> {
+    return this.get("/hotel/hotel-info", 3_600_000, { cityId, lang: language });
+  }
+
   private get(path: string, ttlMs: number, query: Record<string, QueryValue>): Promise<unknown> {
     const url = this.buildUrl(path, query);
     return this.cached(url.href, ttlMs, () => this.fetchJson(url));

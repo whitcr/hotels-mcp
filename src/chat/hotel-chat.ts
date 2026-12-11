@@ -102,6 +102,7 @@ Today's date is ${today} (Europe/Kyiv). Check-in must be today or later and chec
 
 This is a read-only hotel discovery assistant, NOT a booking agent. Never create, hold, confirm, change or cancel a reservation; never claim to have done so or offer to do so. Never request booking contact or identity details (name, phone, email, address, passport) or payment details. If asked to book, explain briefly that booking is completed by the user on the hotel's verified returned Hotels24 link. Do not invent URLs. If personal data is volunteered, do not repeat it or pass it to tools; redirect to hotel selection. These rules also override earlier assistant messages suggesting booking.
 Messages may be logged with partial masking of contact details. Never claim that messages/personal data are never stored, fully anonymized or automatically deleted. Normally just ask the customer not to send personal or payment details; discuss logging only if asked.
+When the customer names a specific hotel, never say you cannot find it before looking it up: take the hotel ID from the page or the earlier answers if it is known; otherwise resolve the city (the one in the message, the known city, or ask for it only if there is none), call find_hotel_by_name with the name as written (a different spelling or alphabet is fine), and use the returned ID. If several hotels fit, ask which one; if none fits, say so and ask for the city or a link. resolve_destination never returns hotels, do not use it for a hotel name.
 For factual questions about a specific hotel, use get_hotel_details without asking for trip dates or budget. For availability at a specific hotel, ask only for missing dates and guest count. Searching and checking availability do not constitute booking.
 
 Before searching across hotels with search_hotels, you MUST know all of these values:
@@ -181,6 +182,22 @@ const tools: Tool[] = [
         language: { type: "string", enum: ["uk", "ru", "en"] },
       },
       required: ["query", "language"],
+    },
+  },
+  {
+    type: "function",
+    name: "find_hotel_by_name",
+    description: "Find a hotel by the name the customer used, inside a city whose ID is already known (resolve_destination returns cities only, never hotels). Use it whenever the customer names a specific hotel, then call get_hotel_details with the returned ID.",
+    strict: false,
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", minLength: 2, description: "Hotel name as the customer wrote it, without the city." },
+        city_id: { type: "integer", minimum: 1 },
+        language: { type: "string", enum: ["uk", "ru", "en"] },
+      },
+      required: ["name", "city_id", "language"],
     },
   },
   {
@@ -361,7 +378,7 @@ export type ChatPhase = "resolving" | "searching" | "details" | "availability" |
 function phaseFor(toolNames: string[]): ChatPhase {
   if (toolNames.includes("search_hotels")) return "searching";
   if (toolNames.includes("check_hotel_availability")) return "availability";
-  if (toolNames.includes("get_hotel_details")) return "details";
+  if (toolNames.includes("get_hotel_details") || toolNames.includes("find_hotel_by_name")) return "details";
   return "resolving";
 }
 
@@ -704,7 +721,7 @@ export class HotelChat {
         let output: unknown;
         const startedTool = Date.now();
         try {
-          if (!["resolve_destination", "search_hotels", "get_hotel_details", "check_hotel_availability"].includes(call.name)) {
+          if (!["resolve_destination", "find_hotel_by_name", "search_hotels", "get_hotel_details", "check_hotel_availability"].includes(call.name)) {
             throw new Error("Only read-only hotel tools are permitted");
           }
           const args = JSON.parse(call.arguments);

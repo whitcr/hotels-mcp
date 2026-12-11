@@ -12,6 +12,12 @@ export const resolveDestinationInput = {
   language: languageSchema,
 };
 
+export const findHotelInput = {
+  name: z.string().trim().min(2).max(120).describe("The hotel name as the customer wrote it, without the city."),
+  city_id: z.number().int().positive().describe("Resolved Hotels24 city ID where the hotel is."),
+  language: languageSchema,
+};
+
 export const searchHotelsInput = {
   city_id: z.number().int().positive().describe("Resolved Hotels24 city ID. Resolve the customer's city before calling this tool."),
   check_in: dateSchema,
@@ -151,6 +157,20 @@ export const searchHotelsOutput = {
 
 export const hotelDetailsListOutput = {
   hotels: z.array(hotelDetailsOutput),
+};
+
+export const findHotelOutput = {
+  hotelsInCity: z.number().int().nonnegative(),
+  hotels: z.array(z.object({
+    id: z.number().int(),
+    name: z.string(),
+    propertyType: z.string().optional(),
+    cityId: z.number().int().optional(),
+    city: z.string().optional(),
+    address: z.string().optional(),
+    stars: z.number().optional(),
+    url: z.string().optional(),
+  })),
 };
 
 export const availabilityOutput = {

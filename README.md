@@ -5,6 +5,7 @@
 Production-oriented, read-only MCP adapter over the legacy Hotels24 API. It exposes four tools:
 
 - `resolve_destination`
+- `find_hotel_by_name`
 - `search_hotels`
 - `get_hotel_details`
 - `check_hotel_availability`
